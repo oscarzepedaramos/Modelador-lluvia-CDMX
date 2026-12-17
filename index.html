@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Lluvia sobre la Cuenca de México</title>
 <meta name="claude:search" content="Mapa 3D interactivo del relieve de la Cuenca de México donde se mantiene presionado para formar una nube y al soltar llueve; el agua escurre por las laderas y se encharca en las partes bajas. Tiene controles de intensidad de lluvia, drenaje e infiltración y un contador de agua encharcada. Simulador de inundación tipo mesa interactiva para museo.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -30,7 +30,35 @@ button:focus-visible{outline:3px solid var(--dorado);outline-offset:2px}
 #foot{position:fixed;right:12px;bottom:74px;font-size:12px;color:#5a5048;max-width:300px;text-align:right}
 #zoom{position:fixed;right:12px;top:50%;transform:translateY(-50%);display:flex;flex-direction:column;gap:8px;z-index:2}
 #zoom button{width:44px;height:44px;padding:0;font-size:24px;line-height:1}
-@media(max-width:700px){#foot{left:12px;right:12px;bottom:122px;max-width:none;text-align:center;font-size:11px;background:#fffdf7cc;padding:4px 8px;border-radius:8px;pointer-events:none}#stats{min-width:0;font-size:13px}#stats b{font-size:17px}}
+body,button{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+button{touch-action:manipulation}
+@media(max-width:700px) and (min-height:501px){
+header{top:calc(8px + env(safe-area-inset-top));left:10px;right:10px;flex-direction:column;flex-wrap:nowrap;gap:6px}
+h1{font-size:20px}
+header p{display:none}
+#stats{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 14px;align-self:stretch;min-width:0;padding:6px 10px;font-size:12px}
+#stats div+div{margin-top:0}
+#stats b{display:inline;font-size:15px;margin-left:4px}
+#sOut{flex-basis:100%}
+nav{display:grid;grid-template-columns:1fr 1fr;width:calc(100% - 20px);bottom:calc(10px + env(safe-area-inset-bottom))}
+nav button{font-size:14px;padding:0 6px}
+#zoom{right:10px}
+#hint{width:max-content;max-width:calc(100% - 120px);font-size:14px}
+#foot{left:10px;right:10px;bottom:calc(112px + env(safe-area-inset-bottom));max-width:none;text-align:center;font-size:11px;line-height:1.3;background:#fffdf7d9;padding:4px 8px;border-radius:8px;pointer-events:none}
+}
+@media(max-height:500px){
+header{top:calc(8px + env(safe-area-inset-top));left:calc(10px + env(safe-area-inset-left));right:calc(10px + env(safe-area-inset-right))}
+h1{font-size:19px}
+header p{display:none}
+#stats{min-width:170px;padding:6px 10px;font-size:12px}
+#stats div+div{margin-top:2px}
+#stats b{font-size:15px}
+nav{bottom:calc(8px + env(safe-area-inset-bottom));flex-wrap:nowrap;width:max-content}
+nav button{font-size:14px;padding:0 12px}
+#zoom{top:auto;transform:none;right:calc(10px + env(safe-area-inset-right));bottom:calc(60px + env(safe-area-inset-bottom))}
+#hint{width:max-content;max-width:60%;font-size:14px}
+#foot{display:block;left:calc(10px + env(safe-area-inset-left));right:auto;bottom:calc(60px + env(safe-area-inset-bottom));max-width:250px;text-align:left;font-size:11px;line-height:1.3;background:#fffdf7d9;padding:4px 8px;border-radius:8px;pointer-events:none}
+}
 @media(prefers-reduced-motion:reduce){#hint{transition:none}}
 </style>
 </head>
@@ -120,8 +148,9 @@ const camera=new THREE.PerspectiveCamera(40,1,0.5,1000);
 const controls=new OrbitControls(camera,renderer.domElement);
 controls.mouseButtons={LEFT:-1,MIDDLE:THREE.MOUSE.DOLLY,RIGHT:THREE.MOUSE.ROTATE};
 controls.touches={ONE:-1,TWO:THREE.TOUCH.DOLLY_ROTATE};
-controls.enableDamping=true; controls.maxPolarAngle=1.35; controls.minDistance=25; controls.maxDistance=220; controls.enablePan=false;
-function home(){camera.position.set(0,95,95);controls.target.set(0,0,4);controls.update();}
+controls.enableDamping=true; controls.maxPolarAngle=1.35; controls.minDistance=25; controls.maxDistance=240; controls.enablePan=false;
+function home(){const a=stage.clientWidth/stage.clientHeight, k=a<1?Math.max(1,Math.min(1.6,0.7/a)):1; // en vertical la cámara se aleja
+  camera.position.set(0,95*k,4+91*k);controls.target.set(0,0,4);controls.update();}
 home();
 scene.add(new THREE.AmbientLight(0xffffff,1));
 
@@ -164,12 +193,25 @@ const labs=D.labels.map(([name,gx,gy])=>{
   return {el,v:new THREE.Vector3(gx/(N-1)*SIZE-SIZE/2,yOf(bed[i])+0.3,gy/(N-1)*SIZE-SIZE/2)};
 });
 const tmp=new THREE.Vector3();
+const compact=matchMedia('(max-width:700px),(max-height:500px)');
+function uiRects(){const q=['h1','#stats','#zoom','nav','#foot'];
+  if(document.getElementById('hint').style.opacity!=='0')q.push('#hint');
+  return q.map(s=>document.querySelector(s).getBoundingClientRect());}
 function placeLabels(){
+  const used=compact.matches?uiRects():null;
   const w=renderer.domElement.clientWidth,h=renderer.domElement.clientHeight;
   for(const L of labs){tmp.copy(L.v).project(camera);
     const vis=tmp.z<1&&Math.abs(tmp.x)<1&&Math.abs(tmp.y)<1;
     L.el.style.display=vis?'':'none';
-    if(vis)L.el.style.translate=`${(tmp.x+1)/2*w}px ${(1-tmp.y)/2*h}px`;}
+    if(!vis)continue;
+    const px=(tmp.x+1)/2*w, py=(1-tmp.y)/2*h;
+    L.el.style.translate=`${px}px ${py}px`;
+    if(!used){L.el.style.visibility='';continue}
+    const lw=L.el.offsetWidth, lh=L.el.offsetHeight;
+    const r={left:px-lw/2-2,right:px+lw/2+2,top:py-1.3*lh-2,bottom:py-0.3*lh+2};
+    const clash=r.left<0||r.right>w||used.some(u=>r.left<u.right&&u.left<r.right&&r.top<u.bottom&&u.top<r.bottom);
+    L.el.style.visibility=clash?'hidden':'';
+    if(!clash)used.push(r);}
 }
 
 // ---- nube y lluvia ----
@@ -194,10 +236,14 @@ function hit(e){
   return {x:(h.point.x+SIZE/2)/SIZE*(N-1), y:(h.point.z+SIZE/2)/SIZE*(N-1)};
 }
 const cvs=renderer.domElement;
+let prev=[0,0];
+if(matchMedia('(pointer:coarse)').matches)document.getElementById('hint').innerHTML='Mantén un dedo sobre el mapa para hacer una nube ☁<br><small>Con dos dedos: gira y acerca</small>';
 cvs.addEventListener('pointerdown',e=>{
-  if(e.button!==0||!e.isPrimary)return;
+  if(!e.isPrimary){ // segundo dedo: es un gesto de giro o zoom, no de lluvia
+    if(holding){holding=false; [gx,gy]=prev; if(rainLeft>0)cloudPos(); cloud.visible=rainLeft>0;} return;}
+  if(e.button!==0)return;
   const p=hit(e); if(!p)return;
-  holding=true; holdT=0; gx=p.x; gy=p.y; try{cvs.setPointerCapture(e.pointerId)}catch{}
+  prev=[gx,gy]; holding=true; holdT=0; gx=p.x; gy=p.y; try{cvs.setPointerCapture(e.pointerId)}catch{}
   document.getElementById('hint').style.opacity=0;
 });
 cvs.addEventListener('pointermove',e=>{if(!holding)return;const p=hit(e);if(p){gx=p.x;gy=p.y}});
@@ -223,8 +269,10 @@ function zoom(f){const v=camera.position.clone().sub(controls.target);
 $('bIn').onclick=()=>zoom(0.8); $('bOut').onclick=()=>zoom(1.25);
 
 // ---- ciclo ----
+let portrait=stage.clientWidth<stage.clientHeight;
 function resize(){const w=stage.clientWidth,h=stage.clientHeight;renderer.setSize(w,h);camera.aspect=w/h;
-  camera.fov=w<h?55:40;camera.updateProjectionMatrix();}
+  camera.fov=w<h?55:40;camera.updateProjectionMatrix();
+  if((w<h)!==portrait){portrait=w<h;home();}}
 new ResizeObserver(resize).observe(stage); resize();
 const fmt=n=>n.toLocaleString('es-MX',{maximumFractionDigits:0});
 let last=performance.now(), statT=0;
@@ -247,7 +295,7 @@ function frame(now){
       d.x=cwx+Math.cos(a)*r; d.z=cwz+Math.sin(a)*r; d.y=cloud.position.y-0.5; d.v=18+Math.random()*8;}
     if(d.y>-50){d.y-=d.v*dt; const gxi=Math.round((d.x+SIZE/2)/SIZE*(N-1)), gyi=Math.round((d.z+SIZE/2)/SIZE*(N-1));
       const gi=Math.min(NN-1,Math.max(0,gyi*N+gxi)); if(d.y<yOf(bed[gi]))d.y=-99;}
-    const o=k*6; dpos[o]=d.x;dpos[o+1]=d.y;dpos[o+2]=d.z;dpos[o+3]=d.x;dpos[o+4]=d.y+0.7;dpos[o+5]=d.z;}
+    const o=k*6; dpos[o]=d.x;dpos[o+1]=d.y;dpos[o+2]=d.z;dpos[o+3]=d.x;dpos[o+4]=d.y>-50?d.y+0.7:d.y;dpos[o+5]=d.z;} // las gotas inactivas no se dibujan
   dgeo.attributes.position.needsUpdate=true;
   for(let s=0;s<4;s++)step();
   paint(); controls.update(); renderer.render(scene,camera); placeLabels();
