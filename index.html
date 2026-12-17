@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lluvia sobre la Cuenca de México</title>
+<meta name="claude:search" content="Mapa 3D interactivo del relieve de la Cuenca de México donde se mantiene presionado para formar una nube y al soltar llueve; el agua escurre por las laderas y se encharca en las partes bajas. Tiene controles de intensidad de lluvia, drenaje e infiltración y un contador de agua encharcada. Simulador de inundación tipo mesa interactiva para museo.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#efe6cf;--ink:#2a2622;--guinda:#9D2148;--dorado:#B28E5C;--agua:#1f6fb2}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{background:radial-gradient(ellipse at 50% 40%,#fbf5e6,#e9dec4 70%,#d9cbad);color:var(--ink);font:16px/1.45 Roboto,system-ui,sans-serif;overflow:hidden}
+#stage{position:fixed;inset:0;touch-action:none}
+#stage canvas{display:block}
+header{position:fixed;top:14px;left:16px;right:16px;pointer-events:none;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{margin:0;font-size:clamp(22px,3.4vw,36px);line-height:1.05;font-weight:700;color:var(--guinda)}
+header p{margin:6px 0 0;max-width:46ch;font-size:15px}
+#stats{background:#fffdf7e6;border-radius:12px;padding:10px 14px;font-size:14px;pointer-events:auto;align-self:flex-start;min-width:220px}
+#stats b{font-size:20px;display:block;color:var(--agua)}
+#stats div+div{margin-top:6px}
+nav{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);display:flex;gap:8px;flex-wrap:wrap;justify-content:center;width:min(100% - 24px,760px)}
+button{font:500 15px Roboto,system-ui,sans-serif;min-height:44px;padding:0 16px;border-radius:22px;border:1.5px solid var(--guinda);background:#fffdf7;color:var(--guinda);cursor:pointer}
+button[aria-pressed=true]{background:var(--guinda);color:#fff}
+button:focus-visible{outline:3px solid var(--dorado);outline-offset:2px}
+.lab{position:fixed;left:0;top:0;pointer-events:none;font-size:13px;font-weight:500;color:#3b2f25;background:#fffdf7cc;padding:2px 7px;border-radius:9px;white-space:nowrap;transform:translate(-50%,-130%)}
+.lab::after{content:"";position:absolute;left:50%;bottom:-5px;width:2px;height:5px;background:#3b2f25;transform:translateX(-50%)}
+#hint{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);background:#2a2622dd;color:#fff;padding:12px 18px;border-radius:14px;font-size:16px;pointer-events:none;transition:opacity .4s;text-align:center}
+#foot{position:fixed;right:12px;bottom:74px;font-size:12px;color:#5a5048;max-width:300px;text-align:right}
+@media(max-width:700px){#foot{display:none}#stats{min-width:0;font-size:13px}#stats b{font-size:17px}}
+@media(prefers-reduced-motion:reduce){#hint{transition:none}}
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<header>
+  <div>
+    <h1>Lluvia sobre la Cuenca de México</h1>
+    <p>Mantén presionado sobre el mapa para formar una nube. Suelta y mira hacia dónde corre el agua y dónde se encharca.</p>
+  </div>
+  <div id="stats" aria-live="polite">
+    <div>Zona encharcada<b id="sArea">0 km²</b></div>
+    <div>Agua que llovió<b id="sRain">0</b></div>
+    <div id="sOut">Drenada 0 % · Infiltrada 0 %</div>
+  </div>
+</header>
+<div id="hint">Presiona y mantén para hacer una nube ☁<br><small>Gira con dos dedos o con el botón derecho</small></div>
+<nav>
+  <button id="bInt" aria-pressed="false">Lluvia: fuerte</button>
+  <button id="bDren" aria-pressed="true">Drenaje: encendido</button>
+  <button id="bClear">Secar</button>
+  <button id="bView">Vista inicial</button>
+</nav>
+<div id="foot">Relieve: Terrain Tiles de AWS (≈250 m por celda). Prototipo educativo: la cantidad de lluvia está exagerada para que se vea el recorrido del agua.</div>
+
+<script src="dem.js"></script>
+<script type="importmap">{"imports":{"three":"./lib/three.module.js","three/addons/":"./lib/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+{
+const D=window.DEM, N=D.n, NN=N*N;
+// ---- datos de relieve ----
+const raw=Uint8Array.from(atob(D.b64),c=>c.charCodeAt(0));
+const bed=new Float32Array(NN);
+const dv=new DataView(raw.buffer);
+for(let i=0;i<NN;i++)bed[i]=dv.getUint16(i*2,true);
+const SIZE=100, VS=3*SIZE/(N*D.cellm); // exageración vertical x3
+const BASE=2200;
+const yOf=h=>(h-BASE)*VS;
+
+// ---- simulación de agua (malla N×N, flujos entre celdas vecinas) ----
+const water=new Float32Array(NN), fE=new Float32Array(NN), fS=new Float32Array(NN), scale=new Float32Array(NN);
+const infil=new Float32Array(NN), drainCap=new Float32Array(NN);
+for(let i=0;i<NN;i++){
+  const h=bed[i];
+  infil[i]=h<2250?0.00004:h<2400?0.00025:0.0009;   // lago casi impermeable, sierra muy permeable
+  drainCap[i]=h<2350?0.0016:0;                     // coladeras y colectores en zona urbana
+}
+let drainOn=true, rained=0, drained=0, soaked=0, lost=0;
+function step(){
+  const K=0.14, DAMP=0.985;
+  for(let i=0;i<NN;i++){
+    const x=i%N, H=bed[i]+water[i];
+    fE[i]= x<N-1 ? DAMP*fE[i]+K*(H-bed[i+1]-water[i+1]) : 0;
+    fS[i]= i<NN-N ? DAMP*fS[i]+K*(H-bed[i+N]-water[i+N]) : 0;
+  }
+  for(let i=0;i<NN;i++){
+    const out=Math.max(0,fE[i])+Math.max(0,fS[i])+(i%N?Math.max(0,-fE[i-1]):0)+(i>=N?Math.max(0,-fS[i-N]):0);
+    scale[i]= out>water[i] ? water[i]/out : 1;
+  }
+  for(let i=0;i<NN;i++){
+    if(fE[i]){const q=fE[i]*=scale[fE[i]>0?i:i+1]; water[i]-=q; water[i+1]+=q;}
+    if(fS[i]){const q=fS[i]*=scale[fS[i]>0?i:i+N]; water[i]-=q; water[i+N]+=q;}
+  }
+  for(let i=0;i<NN;i++){
+    let w=water[i]; if(w<=0){water[i]=0;continue}
+    const a=Math.min(w,infil[i]); w-=a; soaked+=a;
+    if(drainOn&&drainCap[i]){const d=Math.min(w,drainCap[i]); w-=d; drained+=d;}
+    const x=i%N;
+    if(x===0||x===N-1||i<N||i>=NN-N){lost+=w*0.3; w*=0.7;}
+    water[i]=w;
+  }
+}
+
+// ---- escena ----
+const stage=document.getElementById('stage');
+const renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});
+renderer.setPixelRatio(Math.min(2,devicePixelRatio));
+stage.appendChild(renderer.domElement);
+const scene=new THREE.Scene();
+const camera=new THREE.PerspectiveCamera(40,1,0.5,1000);
+const controls=new OrbitControls(camera,renderer.domElement);
+controls.mouseButtons={LEFT:-1,MIDDLE:THREE.MOUSE.DOLLY,RIGHT:THREE.MOUSE.ROTATE};
+controls.touches={ONE:-1,TWO:THREE.TOUCH.DOLLY_ROTATE};
+controls.enableDamping=true; controls.maxPolarAngle=1.35; controls.minDistance=25; controls.maxDistance=220; controls.enablePan=false;
+function home(){camera.position.set(0,95,95);controls.target.set(0,0,4);controls.update();}
+home();
+scene.add(new THREE.AmbientLight(0xffffff,1));
+
+const geo=new THREE.PlaneGeometry(SIZE,SIZE,N-1,N-1); geo.rotateX(-Math.PI/2);
+const pos=geo.attributes.position;
+for(let i=0;i<NN;i++)pos.setY(i,yOf(bed[i]));
+// colores base: hipsometría + sombreado
+const ramp=[[2220,[240,230,200]],[2300,[228,208,162]],[2600,[200,174,118]],[3000,[150,148,98]],[3500,[118,122,84]],[3950,[136,118,92]]];
+function hyp(h){for(let k=1;k<ramp.length;k++)if(h<=ramp[k][0]){const [h0,c0]=ramp[k-1],[h1,c1]=ramp[k],t=Math.max(0,(h-h0)/(h1-h0));return c0.map((v,j)=>v+(c1[j]-v)*t)}return ramp.at(-1)[1]}
+const base=new Float32Array(NN*3), col=new Float32Array(NN*3);
+for(let y=0;y<N;y++)for(let x=0;x<N;x++){
+  const i=y*N+x, hx=bed[Math.min(N-1,x+1)+y*N]-bed[Math.max(0,x-1)+y*N], hy=bed[x+Math.min(N-1,y+1)*N]-bed[x+Math.max(0,y-1)*N];
+  const nx=-hx*1.2/(2*D.cellm), ny=-hy*1.2/(2*D.cellm), l=Math.hypot(nx,ny,1);
+  const shade=Math.max(0.3,Math.min(1.2,0.55+(-nx*0.7-ny*0.7+0.75)/l*0.6));
+  const c=hyp(bed[i]); for(let j=0;j<3;j++)base[i*3+j]=Math.min(1,c[j]/255*shade);
+}
+col.set(base);
+geo.setAttribute('color',new THREE.BufferAttribute(col,3));
+const terrain=new THREE.Mesh(geo,new THREE.MeshBasicMaterial({vertexColors:true}));
+scene.add(terrain);
+// zócalo (base del bloque)
+const skirt=new THREE.Mesh(new THREE.BoxGeometry(SIZE,3,SIZE),new THREE.MeshBasicMaterial({color:0xc9a66b}));
+skirt.position.y=-1.6; scene.add(skirt);
+
+function paint(){
+  for(let i=0;i<NN;i++){
+    const w=water[i], k=i*3;
+    if(w<0.0015){col[k]=base[k];col[k+1]=base[k+1];col[k+2]=base[k+2];continue}
+    const a=Math.min(0.92,0.45+Math.sqrt(w)*1.1), d=Math.min(1,w/1.5);
+    const r=0.45-0.35*d, g=0.72-0.36*d, b=0.95-0.25*d;
+    col[k]=base[k]*(1-a)+r*a; col[k+1]=base[k+1]*(1-a)+g*a; col[k+2]=base[k+2]*(1-a)+b*a;
+  }
+  geo.attributes.color.needsUpdate=true;
+}
+
+// ---- etiquetas ----
+const labs=D.labels.map(([name,gx,gy])=>{
+  const el=document.createElement('div'); el.className='lab'; el.textContent=name; document.body.appendChild(el);
+  const i=Math.round(gy)*N+Math.round(gx);
+  return {el,v:new THREE.Vector3(gx/(N-1)*SIZE-SIZE/2,yOf(bed[i])+0.3,gy/(N-1)*SIZE-SIZE/2)};
+});
+const tmp=new THREE.Vector3();
+function placeLabels(){
+  const w=renderer.domElement.clientWidth,h=renderer.domElement.clientHeight;
+  for(const L of labs){tmp.copy(L.v).project(camera);
+    const vis=tmp.z<1&&Math.abs(tmp.x)<1&&Math.abs(tmp.y)<1;
+    L.el.style.display=vis?'':'none';
+    if(vis)L.el.style.translate=`${(tmp.x+1)/2*w}px ${(1-tmp.y)/2*h}px`;}
+}
+
+// ---- nube y lluvia ----
+const cloud=new THREE.Group();
+const puffMat=new THREE.MeshLambertMaterial({color:0xffffff,emissive:0x9aa4ad,transparent:true,opacity:0.95});
+const dl=new THREE.DirectionalLight(0xffffff,1.6); dl.position.set(20,60,30); scene.add(dl);
+[[0,0,0,1],[0.9,0.1,0.2,0.75],[-0.85,0.05,-0.1,0.8],[0.3,0.35,-0.5,0.7],[-0.3,0.3,0.55,0.65],[0.2,-0.1,0.6,0.6]].forEach(([x,y,z,r])=>{
+  const m=new THREE.Mesh(new THREE.SphereGeometry(r,20,14),puffMat); m.position.set(x,y,z); cloud.add(m);});
+cloud.visible=false; scene.add(cloud);
+const DROPS=1800, dpos=new Float32Array(DROPS*6), dgeo=new THREE.BufferGeometry();
+dgeo.setAttribute('position',new THREE.BufferAttribute(dpos,3));
+const rain=new THREE.LineSegments(dgeo,new THREE.LineBasicMaterial({color:0x3a7fc4,transparent:true,opacity:0.7}));
+rain.visible=false; scene.add(rain);
+const drops=Array.from({length:DROPS},()=>({x:0,y:-99,z:0,v:0}));
+
+let holding=false, holdT=0, gx=0, gy=0, rainLeft=0, rainR=0, rainAmt=0, intensity=1;
+const ray=new THREE.Raycaster(), ndc=new THREE.Vector2();
+function hit(e){
+  const r=renderer.domElement.getBoundingClientRect();
+  ndc.set((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1);
+  ray.setFromCamera(ndc,camera); const h=ray.intersectObject(terrain)[0]; if(!h)return null;
+  return {x:(h.point.x+SIZE/2)/SIZE*(N-1), y:(h.point.z+SIZE/2)/SIZE*(N-1)};
+}
+const cvs=renderer.domElement;
+cvs.addEventListener('pointerdown',e=>{
+  if(e.button!==0||!e.isPrimary)return;
+  const p=hit(e); if(!p)return;
+  holding=true; holdT=0; gx=p.x; gy=p.y; try{cvs.setPointerCapture(e.pointerId)}catch{}
+  document.getElementById('hint').style.opacity=0;
+});
+cvs.addEventListener('pointermove',e=>{if(!holding)return;const p=hit(e);if(p){gx=p.x;gy=p.y}});
+function release(){ if(!holding)return; holding=false;
+  const t=Math.min(holdT,3); rainR=5+t*7; rainAmt=(0.35+t*0.55)*intensity; rainLeft=2.5; }
+cvs.addEventListener('pointerup',release); cvs.addEventListener('pointercancel',release);
+cvs.addEventListener('contextmenu',e=>e.preventDefault());
+
+function toWorld(x,y){return [x/(N-1)*SIZE-SIZE/2, y/(N-1)*SIZE-SIZE/2]}
+function cloudPos(){const [wx,wz]=toWorld(gx,gy);const i=Math.round(gy)*N+Math.round(gx);
+  cloud.position.set(wx,Math.max(yOf(bed[i])+9,12),wz);}
+
+// ---- botones ----
+const levels=[['moderada',0.5],['fuerte',1],['extrema',2]]; let li=1;
+const $=id=>document.getElementById(id);
+$('bInt').onclick=()=>{li=(li+1)%3; intensity=levels[li][1]; $('bInt').textContent='Lluvia: '+levels[li][0]; $('bInt').setAttribute('aria-pressed',li===2);};
+$('bDren').onclick=()=>{drainOn=!drainOn; $('bDren').textContent='Drenaje: '+(drainOn?'encendido':'apagado'); $('bDren').setAttribute('aria-pressed',drainOn);};
+$('bClear').onclick=()=>{water.fill(0);fE.fill(0);fS.fill(0);rained=drained=soaked=lost=0;};
+$('bView').onclick=home;
+
+// ---- ciclo ----
+function resize(){const w=stage.clientWidth,h=stage.clientHeight;renderer.setSize(w,h);camera.aspect=w/h;
+  camera.fov=w<h?55:40;camera.updateProjectionMatrix();}
+new ResizeObserver(resize).observe(stage); resize();
+const fmt=n=>n.toLocaleString('es-MX',{maximumFractionDigits:0});
+let last=performance.now(), statT=0;
+function frame(now){
+  const dt=Math.min(0.05,(now-last)/1000); last=now;
+  if(holding){holdT+=dt; cloudPos(); const s=0.8+Math.min(holdT,3)*1.4; cloud.scale.setScalar(s*(1+0.04*Math.sin(now/160))); cloud.visible=true;}
+  else if(rainLeft>0){rainLeft-=dt; cloud.scale.multiplyScalar(1-dt*0.25);
+    // depósito de lluvia en un disco
+    const R=rainR, amt=rainAmt*dt/2.5;
+    for(let y=Math.max(1,Math.floor(gy-R));y<=Math.min(N-2,gy+R);y++)for(let x=Math.max(1,Math.floor(gx-R));x<=Math.min(N-2,gx+R);x++){
+      const d2=((x-gx)**2+(y-gy)**2)/(R*R); if(d2>=1)continue;
+      const a=amt*(1-d2)*(1-d2)*2; water[y*N+x]+=a; rained+=a;}
+    if(rainLeft<=0)cloud.visible=false;
+  }
+  // gotas
+  const raining=rainLeft>0; rain.visible=raining||drops.some(d=>d.y>-50);
+  const [cwx,cwz]=toWorld(gx,gy), Rw=rainR/(N-1)*SIZE;
+  for(let k=0;k<DROPS;k++){const d=drops[k];
+    if(d.y<-50&&raining&&Math.random()<0.25){const a=Math.random()*6.283,r=Math.sqrt(Math.random())*Rw*0.9;
+      d.x=cwx+Math.cos(a)*r; d.z=cwz+Math.sin(a)*r; d.y=cloud.position.y-0.5; d.v=18+Math.random()*8;}
+    if(d.y>-50){d.y-=d.v*dt; const gxi=Math.round((d.x+SIZE/2)/SIZE*(N-1)), gyi=Math.round((d.z+SIZE/2)/SIZE*(N-1));
+      const gi=Math.min(NN-1,Math.max(0,gyi*N+gxi)); if(d.y<yOf(bed[gi]))d.y=-99;}
+    const o=k*6; dpos[o]=d.x;dpos[o+1]=d.y;dpos[o+2]=d.z;dpos[o+3]=d.x;dpos[o+4]=d.y+0.7;dpos[o+5]=d.z;}
+  dgeo.attributes.position.needsUpdate=true;
+  for(let s=0;s<4;s++)step();
+  paint(); controls.update(); renderer.render(scene,camera); placeLabels();
+  statT+=dt; if(statT>0.3){statT=0;
+    let wet=0; for(let i=0;i<NN;i++)if(water[i]>0.05)wet++;
+    const cell=(D.cellm/1000)**2; $('sArea').textContent=fmt(wet*cell)+' km²';
+    $('sRain').textContent=rained?fmt(rained*D.cellm*D.cellm/1e6)+' millones de m³':'0';
+    const t=rained||1; $('sOut').textContent=`Drenada ${fmt(drained/t*100)} % · Infiltrada ${fmt(soaked/t*100)} %`;}
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
